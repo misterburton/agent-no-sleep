@@ -62,6 +62,20 @@ enum ActivityTests {
         check(131, .hold)
         check(191, .allow)
 
+        // A whole job can fit between ticks during the last second of grace.
+        state.record(start)
+        check(200, .hold)
+        state.record(stop)
+        check(201, .hold)
+        check(260, .hold)
+        state.record(agy)
+        state.record(idle)
+        check(261, .hold) // Old deadline. Start a fresh grace period here.
+        precondition(state.began == now.addingTimeInterval(200))
+        check(320, .hold)
+        state.record(idle) // A duplicate stop must not extend the new deadline.
+        check(321, .allow)
+
         // Every legal ordering of three overlapping or sequential start/finish pairs.
         let pairs = [(start, stop), (claude, failure), (agy, idle)]
         var orders = 0

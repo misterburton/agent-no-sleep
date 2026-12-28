@@ -69,6 +69,8 @@ struct Activity: Codable, Equatable {
         if event.endSession {
             jobs = jobs.filter { $0.key != event.id && !$0.key.hasPrefix(event.id + ":") }
         } else {
+            // A short job may finish before the menu's next timer tick.
+            if event.starting { releaseAt = nil }
             jobs[event.id] = event.starting ? event.name : nil
         }
     }
