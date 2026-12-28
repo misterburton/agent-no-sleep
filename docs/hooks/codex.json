@@ -25,7 +25,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/Applications/Agent No Sleep.app/Contents/MacOS/agent-no-sleep\" hook codex"
+            "command": "\"/Applications/Agent No Sleep.app/Contents/MacOS/agent-no-sleep\" hook codex",
+            "timeout": 3
           }
         ]
       }
@@ -35,7 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/Applications/Agent No Sleep.app/Contents/MacOS/agent-no-sleep\" hook codex"
+            "command": "\"/Applications/Agent No Sleep.app/Contents/MacOS/agent-no-sleep\" hook codex",
+            "timeout": 3
           }
         ]
       }

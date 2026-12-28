@@ -11,6 +11,8 @@ enum ActivityTests {
         let end = event("codex", #"{"hook_event_name":"SessionEnd","session_id":"private-id"}"#)
         let claude = event("claude", #"{"hook_event_name":"UserPromptSubmit","session_id":"private-id"}"#)
         let failure = event("claude", #"{"hook_event_name":"StopFailure","session_id":"private-id"}"#)
+        let busy = event("claude", #"{"hook_event_name":"Stop","session_id":"private-id","background_tasks":[{"type":"shell","status":"running"}]}"#)
+        let done = event("claude", #"{"hook_event_name":"Stop","session_id":"private-id","background_tasks":[]}"#)
         let agy = event("antigravity", #"{"hookEventName":"PreInvocation","conversationId":"private-id"}"#)
         let idle = event("antigravity", #"{"hookEventName":"Stop","conversationId":"private-id","fullyIdle":true}"#)
         let more = #"{"hookEventName":"Stop","conversationId":"private-id","fullyIdle":false}"#
@@ -76,6 +78,25 @@ enum ActivityTests {
         state.record(idle) // A duplicate stop must not extend the new deadline.
         check(321, .allow)
 
+        // The first turn may fit entirely between checks, without an existing hold.
+        state.record(start, now: now)
+        state.record(stop, now: now)
+        check(1, .hold)
+        state.record(stop, now: now.addingTimeInterval(30))
+        check(60, .allow)
+        state.record(claude)
+        state.record(busy)
+        check(100, .hold)
+        check(200, .hold)
+        state.record(done)
+        check(201, .hold)
+        check(261, .allow)
+        state.record(busy)
+        check(262, .hold)
+        state.record(failure)
+        check(263, .hold)
+        check(323, .allow)
+
         // Every legal ordering of three overlapping or sequential start/finish pairs.
         let pairs = [(start, stop), (claude, failure), (agy, idle)]
         var orders = 0
@@ -93,6 +114,9 @@ enum ActivityTests {
             }
         }
         state.grace = 0
+        state.record(start)
+        state.record(stop)
+        check(0, .allow)
         exercise(state, [0, 1, 2], [])
         precondition(orders == 90)
 

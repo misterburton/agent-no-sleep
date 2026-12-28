@@ -38,7 +38,14 @@ struct AgentEvent {
                     guard let turn = data["turn_id"] as? String, !turn.isEmpty else { return nil }
                     token += ":" + digest(turn)
                 }
-            case "claude": name = "Claude Code"
+            case "claude":
+                name = "Claude Code"
+                // Stop can mean the foreground response ended with local work still running.
+                if event == "Stop", let tasks = data["background_tasks"] as? [Any], !tasks.isEmpty {
+                    starting = true
+                    id = token
+                    return
+                }
             default: return nil
             }
             switch event {
@@ -64,14 +71,19 @@ struct Activity: Codable, Equatable {
 
     var hasLimits: Bool { maximum > 0 || pluggedInOnly || thermalProtection }
 
-    mutating func record(_ event: AgentEvent) {
+    mutating func record(_ event: AgentEvent, now: Date = Date()) {
         guard automatic else { return }
+        let wasBusy = !jobs.isEmpty
         if event.endSession {
             jobs = jobs.filter { $0.key != event.id && !$0.key.hasPrefix(event.id + ":") }
         } else {
             // A short job may finish before the menu's next timer tick.
             if event.starting { releaseAt = nil }
             jobs[event.id] = event.starting ? event.name : nil
+        }
+        // Even the first job can start and end before the app observes a hold.
+        if wasBusy && jobs.isEmpty && began == nil && grace > 0 {
+            releaseAt = now.addingTimeInterval(TimeInterval(grace))
         }
     }
 
@@ -132,10 +144,13 @@ struct Activity: Codable, Equatable {
         return value
     }
 
-    func save() -> Bool {
+    func save(manual: Bool? = nil) -> Bool {
         guard let data = try? JSONEncoder().encode(self) else { return false }
         let domain = Power.domain as CFString
         CFPreferencesSetAppValue(Self.key, data as CFData, domain)
+        if let manual {
+            CFPreferencesSetAppValue("neverSleep" as CFString, manual as CFBoolean, domain)
+        }
         return CFPreferencesAppSynchronize(domain)
     }
 }

@@ -91,10 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Keep checking cutoffs even while the menu is tracking the mouse.
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, !self.sleeping else { return }
-            if (self.activity.automatic || (self.activity.hasLimits && self.managingSleep)),
-               Power.installed() {
-                self.updateSleep(.tick)
-            }
+            self.monitor()
             self.checkLid()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -147,6 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkLid()
     }
 
+    func monitor() {
+        // CLI notifications can be dropped. Check configured limits even if the
+        // menu has not yet observed the CLI acquiring the hold.
+        if (activity.automatic || activity.hasLimits) && Power.installed() {
+            updateSleep(.tick)
+        }
+    }
+
     enum SleepAction { case enable, toggle, automatic, options, tick, launch, applyPreference, allowSleep }
 
     @discardableResult
@@ -181,11 +186,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     next.releaseAt = nil
                     if next.automatic && !t3 { next.began = nil }
                 case .allowSleep:
-                    if next.automatic { next.reset() }
-                case .tick, .applyPreference: break
+                    // The CLI may have acquired its hold just before Quit.
+                    guard managingSleep || needsRepair || next.automatic || next.began != nil else { return }
+                    next.reset()
+                case .tick:
+                    if !next.automatic && !managingSleep && !needsRepair {
+                        // Adopt an existing CLI hold, never turn one on from a stale preference.
+                        guard manual, next.began != nil, sleepDisabled == true else { return }
+                        managingSleep = true
+                        changed = true
+                    }
+                case .applyPreference: break
                 }
 
                 let on: Bool
+                var cutoff = false
                 if action == .allowSleep {
                     on = false
                 } else {
@@ -194,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                hot: next.thermalProtection && Activity.hot)
                     on = decision == .hold
                     if case let .cutoff(reason) = decision {
+                        cutoff = true
                         manual = false
                         limitMessage = reason
                     }
@@ -205,14 +221,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // changes the preference together with the actual power setting.
                 if action != .tick || on != managingSleep || needsRepair {
                     let result: Power.Change = sleepDisabled == on ? .verified : Power.setSleepDisabled(on)
-                    guard result == .verified else {
-                        if result == .unconfirmed { managingSleep = on }
-                        needsRepair = true
+                    needsRepair = result != .verified
+                    if result != .failed { managingSleep = on }
+                    if needsRepair {
                         errorMessage = "Could not confirm the sleep change. Check the power setting and repair access using Set Up."
-                        return
+                        // Persist a cutoff even if release failed. The next tick must
+                        // retry releasing, never re-enable a hold after cooling down.
+                        if !cutoff { return }
                     }
-                    needsRepair = false
-                    managingSleep = on
                     changed = true
                 }
                 let changedManual = manual != neverSleep
@@ -238,18 +254,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func sleepNow() {
-        let beforeSleep = activity
-        if (Power.installed() || Power.legacyInstalled()) && !updateSleep(.allowSleep) { return }
-        sleeping = true
-        restoreBrightness()
-        if run("/usr/bin/pmset", ["sleepnow"]).status != 0 {
-            sleeping = false
-            if beforeSleep.automatic {
-                updateSleep(.options) { $0 = beforeSleep }
-            } else {
-                applyMode()
+        do {
+            let result = try Power.withSettingsLock { () -> Power.SleepRequest in
+                let configured = Power.installed() || Power.legacyInstalled()
+                guard let awake = configured ? sleepDisabled : false else { return .denied }
+                return Power.sleepNow(wasDisabled: awake) { disabled in
+                    Power.requestSleep(wasDisabled: disabled, sleep: {
+                        self.restoreBrightness()
+                        return run("/usr/bin/pmset", ["sleepnow"]).status == 0
+                    }, notify: {})
+                }
             }
-            showError("macOS could not put this Mac to sleep.")
+            sleeping = result == .requested
+            settingsChanged()
+            if result == .restoreFailed || result == .denied {
+                needsRepair = true
+                showError("Could not confirm the sleep settings. Check the power setting and repair access using Set Up.")
+            } else if result == .rejected {
+                showError("macOS could not put this Mac to sleep.")
+            }
+        } catch {
+            showError("Could not lock Agent No Sleep settings. Try again in a moment.")
         }
     }
 
@@ -315,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         restoreBrightness()
-        if (managingSleep || activity.automatic) && !updateSleep(.allowSleep) { return .terminateCancel }
+        if (Power.installed() || managingSleep || activity.automatic) && !updateSleep(.allowSleep) { return .terminateCancel }
         return .terminateNow
     }
 

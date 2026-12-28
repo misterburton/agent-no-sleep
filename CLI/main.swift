@@ -69,16 +69,6 @@ func requireSetup() {
     }
 }
 
-func changeSleep(_ on: Bool) {
-    switch Power.setSleepDisabled(on) {
-    case .verified: return
-    case .failed: fail("Power command denied or failed. Check agent-no-sleep setup.", code: 77)
-    case .unconfirmed:
-        notifyApp()
-        fail("pmset ran but the change could not be confirmed. Check agent-no-sleep status.")
-    }
-}
-
 func runAdmin(_ arguments: [String]) {
     let result = run("/usr/bin/sudo", arguments)
     guard result.status == 0 else {
@@ -111,23 +101,37 @@ case ["on"], ["off"]:
     withSettingsLock {
         requireSetup()
         let on = args[0] == "on"
+        let current = Power.sleepDisabled
+        if on && current == nil { fail("Cannot verify the current sleep setting.") }
         var activity = Activity.read()
-        activity.reset(continuingHold: on && activity.began != nil && Power.sleepDisabled != false)
-        if on && activity.hasLimits {
-            guard !NSRunningApplication.runningApplications(withBundleIdentifier: Power.domain).isEmpty
-            else { fail("Open Agent No Sleep to monitor the enabled safety limits.") }
+        activity.reset(continuingHold: on && current == true)
+        if on {
+            if activity.hasLimits && NSRunningApplication.runningApplications(withBundleIdentifier: Power.domain).isEmpty {
+                fail("Open Agent No Sleep to monitor the enabled safety limits.")
+            }
             if case let .cutoff(reason) = activity.decide(manual: true, t3: false, now: Date(),
-                                                         onAC: Activity.onAC, hot: Activity.hot) {
+                                                         onAC: !activity.pluggedInOnly || Activity.onAC,
+                                                         hot: activity.thermalProtection && Activity.hot) {
                 fail(reason)
             }
         }
-        changeSleep(on)
-        guard activity.save() else {
-            if on { changeSleep(false) }
-            fail("Could not save activity settings.")
+        let result = Power.setManual(on, wasDisabled: current ?? true) {
+            activity.save(manual: on)
         }
-        save("neverSleep", on)
-        status()
+        if result == .reverted {
+            activity.reset()
+            if !activity.save(manual: false) {
+                notifyApp()
+                fail("Normal sleep restored, but the preference could not be saved.")
+            }
+        }
+        notifyApp()
+        switch result {
+        case .applied: status()
+        case .denied: fail("Power command denied or failed. Check agent-no-sleep setup.", code: 77)
+        case .reverted: fail("Could not confirm Never Sleep. Normal sleep restored.")
+        case .checkRequired: fail("Could not confirm the change. Check agent-no-sleep status and use off to allow sleep.")
+        }
     }
 case ["dim", "on"], ["dim", "off"]:
     withSettingsLock {
@@ -138,17 +142,10 @@ case ["sleep"]:
     withSettingsLock {
         guard let awake = Power.sleepDisabled else { fail("Cannot read the sleep setting from pmset.") }
         if awake { requireSetup() }
-        let beforeSleep = Activity.read()
-        var activity = beforeSleep
-        if activity.automatic {
-            activity.reset()
-            guard activity.save() else { fail("Could not end automatic mode.") }
+        let result = Power.sleepNow(wasDisabled: awake) { disabled in
+            Power.requestSleep(wasDisabled: disabled, notify: notifyApp)
         }
-        let result = Power.requestSleep(wasDisabled: awake, notify: notifyApp)
-        if beforeSleep.automatic && result != .requested {
-            guard beforeSleep.save() else { fail("Could not restore automatic mode.") }
-            notifyApp()
-        }
+        notifyApp()
         switch result {
         case .requested: print(json ? output(["sleepRequested": true]) : "Sleep requested.")
         case .denied: fail("Could not allow sleep. Check agent-no-sleep setup.", code: 77)

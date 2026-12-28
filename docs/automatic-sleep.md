@@ -14,12 +14,12 @@ The app and its bundled CLI must be from the same build. The examples use the fu
 | --- | --- | --- |
 | T3 Code desktop | Enable **Keep awake while agents work** in T3 Settings → Maintenance. No hook needed. | When T3 releases its own hold. T3 0.1.18 includes background tasks, watched checks and its own 60-second delay before this app's grace period. |
 | Codex | Merge [these events](hooks/codex.json) into ~/.codex/hooks.json. Review and trust the commands under /hooks or Settings → Hooks. | Stop or Interrupt for that turn. SessionEnd also clears remaining turns in that session. |
-| Claude Code | Merge [these events](hooks/claude.json) into ~/.claude/settings.json. Review the commands under /hooks. | Stop, StopFailure, Interrupt or SessionEnd for that session. |
+| Claude Code | Merge [these events](hooks/claude.json) into ~/.claude/settings.json. Review the commands under /hooks. | Stop with no reported background work, StopFailure, Interrupt or SessionEnd for that session. A Stop that lists in-flight tasks keeps the session active until a later terminal event. |
 | Antigravity | Merge [this named hook](hooks/antigravity.json) into ~/.gemini/config/hooks.json. Check the client's Hooks panel. | Stop for that conversation, unless the event explicitly reports that it is still busy. Repeated PreInvocation events count once. |
 
 Start a fresh conversation after configuring hooks. Only local clients sending events to this Mac count. T3 detection specifically recognizes the local T3 Code or T3 Code (Beta) desktop server listed in ~/.t3/userdata/server-runtime.json and its direct caffeinate command. A different T3 home, headless service or a change in T3's implementation could prevent detection. No T3 conversations or databases are opened.
 
-Hooks read event JSON on standard input. The app saves an agent label and hashed identifiers for active jobs. It never writes prompts, responses or transcripts. Each client must actually deliver its hooks. Waiting for approval, an interrupted client, or a missed stop event can leave a job registered. Choose a maximum duration to bound that case while the app runs. If needed, turn automatic mode off to clear all registrations. Restarting the app discards old hook registrations. A running T3 hold can be detected again.
+Hooks read event JSON on standard input. The app saves an agent label and hashed identifiers for active jobs. It never writes prompts, responses or transcripts. Each client must actually deliver its hooks. Waiting for approval, a Claude background task without a later stop, an interrupted client, or a missed stop event can leave a job registered. Choose a maximum duration to bound that case while the app runs. If needed, turn automatic mode off to clear all registrations. Restarting the app discards old hook registrations. A running T3 hold can be detected again.
 
 ## Sleep Options
 
