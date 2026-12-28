@@ -14,6 +14,12 @@ Requires an Apple silicon Mac running macOS 13 or later. Unzip the app, move it 
 
 Never Sleep affects the whole Mac, even on battery. Keep it on a [well-ventilated surface](https://support.apple.com/en-us/102336). Before putting it in a bag, choose Sleep Now and check that it went to sleep. Running jobs can drain the battery and heat up a closed laptop.
 
+## Automatic sleep (optional)
+
+Select **Until Agents Finish** to hold the Mac awake during supported work. The menu lists active agents and releases the hold one minute after the last one finishes. Under **Sleep Options**, adjust the grace period or set a maximum duration, require external power or enable thermal protection. Limits are off by default and require the menu app to stay running.
+
+T3 Code desktop uses its own keep-awake signal. Codex, Claude Code and Antigravity require hook configuration. See [setup, limits and recovery](docs/automatic-sleep.md) before closing your Mac.
+
 ## Command line
 
 Version 2.2 includes `agent-no-sleep`. With the app in Applications, link the command into a directory on your PATH. The link follows app updates.
@@ -49,10 +55,10 @@ The Terminal command `sudo pmset -a disablesleep 1` keeps the Mac awake with the
 
 ## Using the menu
 
-- The crossed-out moon means Never Sleep is on. Click Never Sleep to allow normal sleep again. The icon changes to Zzz.
+- The crossed-out moon means sleep prevention is active. Uncheck the selected mode to allow normal sleep again. The icon changes to Zzz.
 - Dim Screen When Lid Closes saves the built-in display brightness, sets it to zero, and restores it when you open the lid. This lets a screen-sharing agent keep working without the app requesting display sleep.
 - Dimming does not lock the Mac. Your [macOS lock settings](https://support.apple.com/guide/mac-help/mchlp2270/mac) still apply. The app cannot unlock a session or guarantee that screen capture stays available.
-- Quit restores normal sleep. Reopening the app reapplies your last choice.
+- Quit restores normal sleep. Reopening the app reapplies your manual choice. Quitting ends automatic mode.
 - Uninstall restores normal sleep, removes the permission and login item, and quits. You can then move the app to the Trash.
 
 If the icon is hidden behind the notch, hold Command and drag another menu bar item out of the way.
@@ -66,7 +72,7 @@ If the icon is hidden behind the notch, hold Command and drag another menu bar i
 /usr/bin/pmset -a disablesleep 0
 ```
 
-There is no background helper or network service. Upgrading from Sleep Bar removes its old helper and rule during setup. The app checks the lid every two seconds. Dimming relies on Apple's private DisplayServices framework and may stop working after a macOS update.
+There is no background helper or network service. Upgrading from Sleep Bar removes its old helper and rule during setup. The app checks the lid once a second. Dimming relies on Apple's private DisplayServices framework and may stop working after a macOS update.
 
 ### Recovery
 
@@ -82,4 +88,4 @@ ditto "build/Agent No Sleep.app" "/Applications/Agent No Sleep.app"
 open "/Applications/Agent No Sleep.app"
 ```
 
-Local builds use an ad hoc signature. Run `Tests/test.sh` to check the app bundle, sleep status parsing and authorization scripts without changing power settings. GitHub Actions also exercises the switch and captures the menu on a disposable Mac.
+Local builds use an ad hoc signature. Run `Tests/test.sh` to check the app bundle, agent activity, sleep options, sleep status parsing and authorization scripts without changing power settings. GitHub Actions also exercises the switch and captures the menu on a disposable Mac.

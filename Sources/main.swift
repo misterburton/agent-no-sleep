@@ -70,6 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     var needsRepair = false
     var managingSleep = false
+    var activity = Activity.read()
+    var activeNames: [String] = []
+    var limitMessage: String?
+    var sleeping = false
 
     var sleepDisabled: Bool? { Power.sleepDisabled }
 
@@ -84,10 +88,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self, selector: #selector(settingsChanged), name: Power.settingsChanged, object: nil
         )
 
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkLid() }
+        // Keep checking cutoffs even while the menu is tracking the mouse.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, !self.sleeping else { return }
+            if (self.activity.automatic || (self.activity.hasLimits && self.managingSleep)),
+               Power.installed() {
+                self.updateSleep(.tick)
+            }
+            self.checkLid()
+        }
+        RunLoop.main.add(timer, forMode: .common)
 
         if Power.installed() {
-            applyMode()
+            updateSleep(.launch)
         } else {
             firstRunSetup()
         }
@@ -125,67 +138,124 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func settingsChanged() {
         defaults.synchronize()
         let awake = sleepDisabled == true
-        managingSleep = Power.installed() && awake && neverSleep
+        activity = Activity.read()
+        managingSleep = Power.installed() && awake && (neverSleep || activity.automatic)
+        if !activity.automatic { activeNames = [] }
+        if awake { limitMessage = nil }
         if awake == neverSleep { needsRepair = false }
         item.button?.image = MenuIcon.make(awake: awake)
         checkLid()
     }
 
-    enum SleepAction { case enable, toggle, applyPreference, allowSleep }
+    enum SleepAction { case enable, toggle, automatic, options, tick, launch, applyPreference, allowSleep }
 
     @discardableResult
-    func updateSleep(_ action: SleepAction) -> Bool {
+    func updateSleep(_ action: SleepAction, edit: (inout Activity) -> Void = { _ in }) -> Bool {
+        // A hook can only register work. Power changes originate here on the main thread.
+        let t3 = (activity.automatic || action == .automatic) && T3.active()
+        var changed = false
+        var errorMessage: String?
         do {
             try Power.withSettingsLock {
                 defaults.synchronize()
-                let on: Bool
+                var next = Activity.read()
+                let previous = next
+                var manual = neverSleep
                 switch action {
-                case .enable: on = true
-                case .toggle: on = !(sleepDisabled ?? neverSleep)
-                case .allowSleep: on = false
-                case .applyPreference:
-                    guard Power.installed(), !needsRepair else { return }
-                    on = neverSleep
-                    if sleepDisabled == on {
-                        managingSleep = on
-                        return
+                case .enable, .toggle:
+                    let awake = sleepDisabled ?? managingSleep
+                    manual = action == .enable || next.automatic || !awake
+                    next.reset(continuingHold: manual && awake)
+                    limitMessage = nil
+                case .automatic:
+                    let enable = !next.automatic
+                    next.reset(continuingHold: enable && t3 && managingSleep)
+                    next.automatic = enable
+                    manual = false
+                    limitMessage = nil
+                case .options:
+                    edit(&next)
+                case .launch:
+                    // Hook producers may have exited while we were absent. Never replay stale work.
+                    next.jobs.removeAll()
+                    next.releaseAt = nil
+                    if next.automatic && !t3 { next.began = nil }
+                case .allowSleep:
+                    if next.automatic { next.reset() }
+                case .tick, .applyPreference: break
+                }
+
+                let on: Bool
+                if action == .allowSleep {
+                    on = false
+                } else {
+                    let decision = next.decide(manual: manual, t3: t3, now: Date(),
+                                               onAC: !next.pluggedInOnly || Activity.onAC,
+                                               hot: next.thermalProtection && Activity.hot)
+                    on = decision == .hold
+                    if case let .cutoff(reason) = decision {
+                        manual = false
+                        limitMessage = reason
                     }
                 }
-                let result = Power.setSleepDisabled(on)
-                needsRepair = result != .verified
-                if result != .failed { managingSleep = on }
-                if result == .verified && (action == .enable || action == .toggle) {
-                    neverSleep = on
-                    needsRepair = !defaults.synchronize()
+                activeNames = Array(Set(next.jobs.values)).sorted()
+                if t3 && next.automatic { activeNames.append("T3 Code") }
+
+                // Avoid spawning pmset every second. The CLI uses the same lock and
+                // changes the preference together with the actual power setting.
+                if action != .tick || on != managingSleep || needsRepair {
+                    let result: Power.Change = sleepDisabled == on ? .verified : Power.setSleepDisabled(on)
+                    guard result == .verified else {
+                        if result == .unconfirmed { managingSleep = on }
+                        needsRepair = true
+                        errorMessage = "Could not confirm the sleep change. Check the power setting and repair access using Set Up."
+                        return
+                    }
+                    needsRepair = false
+                    managingSleep = on
+                    changed = true
+                }
+                let changedManual = manual != neverSleep
+                if changedManual { neverSleep = manual }
+                activity = next
+                if (previous != next && !next.save()) || (changedManual && !defaults.synchronize()) {
+                    needsRepair = true
+                    errorMessage = "Could not save sleep settings. Check the power setting."
                 }
             }
         } catch {
-            showError("Could not lock Agent No Sleep settings. Try again in a moment.")
+            if action != .tick { showError("Could not lock Agent No Sleep settings. Try again in a moment.") }
             return false
         }
-        refreshIcon()
-        if needsRepair {
-            showError("Could not confirm the sleep change. Choose Set Up to repair access, or Uninstall to restore normal sleep.")
-        }
+        if changed || errorMessage != nil { refreshIcon() }
+        if let errorMessage, action != .tick { showError(errorMessage) }
         return !needsRepair
     }
 
     func applyMode() {
-        guard !needsRepair else { return }
+        guard Power.installed(), !needsRepair else { return }
         updateSleep(.applyPreference)
     }
 
     @objc func sleepNow() {
+        let beforeSleep = activity
         if (Power.installed() || Power.legacyInstalled()) && !updateSleep(.allowSleep) { return }
+        sleeping = true
         restoreBrightness()
         if run("/usr/bin/pmset", ["sleepnow"]).status != 0 {
-            applyMode()
+            sleeping = false
+            if beforeSleep.automatic {
+                updateSleep(.options) { $0 = beforeSleep }
+            } else {
+                applyMode()
+            }
             showError("macOS could not put this Mac to sleep.")
         }
     }
 
     @objc func didWake() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            self.sleeping = false
             self.applyMode()
             self.refreshIcon()
         }
@@ -245,7 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         restoreBrightness()
-        if managingSleep && !updateSleep(.allowSleep) { return .terminateCancel }
+        if (managingSleep || activity.automatic) && !updateSleep(.allowSleep) { return .terminateCancel }
         return .terminateNow
     }
 
@@ -265,7 +335,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func configure(_ menu: NSMenu, installed: Bool, awake: Bool?, dim: Bool, loginEnabled: Bool) {
         menu.removeAllItems()
 
-        let title = awake.map { $0 ? "Never sleeping, even with the lid closed" : "Your Mac sleeps normally" }
+        let automaticTitle = activity.releaseAt == nil ? "Awake while agents work" : "Awake during grace period"
+        let title = awake.map { value in
+            if activity.automatic { return value ? automaticTitle : "Waiting for agent activity" }
+            return value ? "Never sleeping, even with the lid closed" : "Your Mac sleeps normally"
+        }
         let status = NSMenuItem(title: title ?? "Sleep status unavailable",
                                 action: nil, keyEquivalent: "")
         status.isEnabled = false
@@ -276,7 +350,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if installed && !needsRepair {
             let never = menu.addItem(withTitle: "Never Sleep", action: #selector(toggleNeverSleep), keyEquivalent: "")
-            never.state = awake == nil ? .mixed : (awake == true ? .on : .off)
+            never.state = awake == nil ? .mixed : (awake == true && !activity.automatic ? .on : .off)
+            addOptions(menu)
             let dimItem = menu.addItem(withTitle: "Dim Screen When Lid Closes", action: #selector(toggleDim), keyEquivalent: "")
             dimItem.state = dim ? .on : .off
         } else {

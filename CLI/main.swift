@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 let usage = """
 Usage: agent-no-sleep <command> [--json]
@@ -6,6 +7,7 @@ Usage: agent-no-sleep <command> [--json]
   status             Show the Mac's sleep setting and setup status (default)
   on                 Keep the Mac awake, including with the lid closed
   off                Allow normal sleep
+  hook <source>      Read a codex, claude or antigravity event from stdin
   sleep              Request sleep now. The menu app restores Never Sleep on wake.
   dim on|off         Set lid dimming for the menu app
   setup              Authorize the two power commands for this account (admin)
@@ -92,11 +94,38 @@ func withSettingsLock(_ action: () -> Void) {
 switch args {
 case [], ["status"]:
     status()
+case ["hook", "codex"], ["hook", "claude"], ["hook", "antigravity"]:
+    // No prompt output, sleep commands or notifications from hooks. The running menu
+    // app evaluates the combined activity on its own timer.
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    if let event = AgentEvent(args[1], json: input) {
+        withSettingsLock {
+            var activity = Activity.read()
+            let original = activity
+            activity.record(event)
+            if original != activity && !activity.save() { fail("Could not record agent activity.") }
+        }
+    }
+    print("{}")
 case ["on"], ["off"]:
     withSettingsLock {
         requireSetup()
         let on = args[0] == "on"
+        var activity = Activity.read()
+        activity.reset(continuingHold: on && activity.began != nil && Power.sleepDisabled != false)
+        if on && activity.hasLimits {
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: Power.domain).isEmpty
+            else { fail("Open Agent No Sleep to monitor the enabled safety limits.") }
+            if case let .cutoff(reason) = activity.decide(manual: true, t3: false, now: Date(),
+                                                         onAC: Activity.onAC, hot: Activity.hot) {
+                fail(reason)
+            }
+        }
         changeSleep(on)
+        guard activity.save() else {
+            if on { changeSleep(false) }
+            fail("Could not save activity settings.")
+        }
         save("neverSleep", on)
         status()
     }
@@ -109,7 +138,18 @@ case ["sleep"]:
     withSettingsLock {
         guard let awake = Power.sleepDisabled else { fail("Cannot read the sleep setting from pmset.") }
         if awake { requireSetup() }
-        switch Power.requestSleep(wasDisabled: awake, notify: notifyApp) {
+        let beforeSleep = Activity.read()
+        var activity = beforeSleep
+        if activity.automatic {
+            activity.reset()
+            guard activity.save() else { fail("Could not end automatic mode.") }
+        }
+        let result = Power.requestSleep(wasDisabled: awake, notify: notifyApp)
+        if beforeSleep.automatic && result != .requested {
+            guard beforeSleep.save() else { fail("Could not restore automatic mode.") }
+            notifyApp()
+        }
+        switch result {
         case .requested: print(json ? output(["sleepRequested": true]) : "Sleep requested.")
         case .denied: fail("Could not allow sleep. Check agent-no-sleep setup.", code: 77)
         case .rejected: fail("Could not put the Mac to sleep.")

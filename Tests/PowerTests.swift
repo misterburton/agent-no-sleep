@@ -25,6 +25,7 @@ enum PowerTests {
             }
             return
         }
+        ActivityTests.main()
         let off = ["-n", "/usr/bin/pmset", "-a", "disablesleep", "0"]
         precondition(Power.allowSleepArguments(installed: true, legacy: false) == off)
         precondition(Power.allowSleepArguments(installed: true, legacy: true) == off)
